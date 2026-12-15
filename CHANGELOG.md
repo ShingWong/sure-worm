@@ -1,6 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## [0.1.1] - 2026-12-15
+
+### Release plumbing
+
+- Add the GitHub Actions OIDC trusted-publisher release workflow; no runtime
+  or API changes.
+
 ## [0.1.0] - 2026-12-15
 
 Initial scaffold of `@shing.wong/sure-worm` (MIT, public repository

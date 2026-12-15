@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Invariants and evidence
 
-> Status: specified · Package 0.1.0 · License MIT
+> Status: specified · Package 0.1.1 · License MIT
 
 | ID | Statement | Type | Enforcement / evidence |
 |---|---|---|---|

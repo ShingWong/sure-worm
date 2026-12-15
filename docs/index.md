@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Documentation index
 
-Public contract for `@shing.wong/sure-worm` (v0.1.0, MIT).
+Public contract for `@shing.wong/sure-worm` (v0.1.1, MIT).
 
 - [README](../README.md) — package overview, exports, install, examples and commands.
 - [Design and decisions](design.md) — ADR-001…ADR-011: canonical envelopes, hybrid
