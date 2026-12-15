@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: ci (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Node 22 exercises the portable @noble/post-quantum path; Node 24
+        # exercises the automatic native node:crypto ML-DSA / ML-KEM preference.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: CI gate
+        run: npm run ci
+      - name: Build output is clean
+        run: |
+          if find dist -name '*.test.*' | grep -q .; then
+            echo "::error::test artifacts found in dist"
+            exit 1
+          fi

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# Environment, local secrets, databases and brain state — never committed
+.env*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.positronic/
+.superpowers/
+graphify-out/

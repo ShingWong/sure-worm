@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+node scripts/security-check.mjs
+node scripts/verify-docs.mjs

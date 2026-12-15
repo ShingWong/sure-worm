@@ -1,0 +1,86 @@
+{
+  "name": "@shing.wong/sure-worm",
+  "version": "0.1.0",
+  "description": "Hybrid PQC signatures, S3 Object Lock WORM client, hash-chain verification and epoch-pinned chunked encrypted backups for the sure stack.",
+  "license": "MIT",
+  "author": "ShingWong",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShingWong/sure-worm.git"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./crypto": {
+      "types": "./dist/crypto.d.ts",
+      "import": "./dist/crypto.js"
+    },
+    "./chain": {
+      "types": "./dist/hash-chain.d.ts",
+      "import": "./dist/hash-chain.js"
+    },
+    "./s3": {
+      "types": "./dist/s3.d.ts",
+      "import": "./dist/s3.js"
+    },
+    "./simulator": {
+      "types": "./dist/simulator.d.ts",
+      "import": "./dist/simulator.js"
+    },
+    "./backup": {
+      "types": "./dist/backup.d.ts",
+      "import": "./dist/backup.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    },
+    "./SKILL.md": "./SKILL.md",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "sure-worm": "./bin/sure-worm.mjs"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "docs",
+    "SKILL.md",
+    ".opencode/skills",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "!dist/**/*.test.*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "check:exports": "node scripts/check-exports.mjs",
+    "verify:docs": "node scripts/verify-docs.mjs",
+    "security:check": "node scripts/security-check.mjs",
+    "ci": "npm run lint && npm run build && node --test test/*.test.mjs && npm run check:exports && npm run verify:docs && npm run security:check",
+    "verify": "npm run ci",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run ci"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "^5.9.3"
+  }
+}

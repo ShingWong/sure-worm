@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MIT -->
+# sure-worm session state
+
+- Date: 2026-12-15
+- Milestone: WO-2.8 scaffold complete (0.1.0)
+- Repo: https://github.com/ShingWong/sure-worm (public, MIT)
+- Brain: sure-worm (uuid: 84fce58f-73b4-4cbd-9981-fc9f01bd820e, long_term/local)
+- Verification: npm run ci + npm run verify:docs + pinned sure-ci-gate (history: true)
+- Offline coverage: hybrid signatures, key wrapping, canonical hash chain,
+  SigV4 S3 headers/HTTP mock, WORM immutability/retention, chunk dedup/encryption,
+  signed manifest restore + replay, CLI --agent, executable SKILL example.
+- Live S3: env-gated skip in CI (SURE_WORM_LIVE=1 + endpoint/bucket/credentials).
+- Open risks: live LAN S3 verification delegated to Phase 5 product run; fixed-size
+  chunking (content-defined chunking deferred); no version-id handling in delete.
