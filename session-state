@@ -20,14 +20,22 @@
   - CLI `verify`/`backup.restore` accept repeated `--verify-key` flags and JSON
     array / `{verifyKeys:[...]}` keyring files; `--agent` accepts array
     `verifyKey`. `CLI_VERSION` bumped to 0.1.2.
-- Verification: `npm run ci` (incl. lint, build, tests, exports, verify:docs,
-  security:check); new `test/key-rotation.test.mjs` covers keyrings, rotated
-  replay, single-key compatibility, recipient-scoped dedup, fail-closed
-  tampering and CLI multi-key restore.
+- Verification: `npm run ci` passed locally (34 tests: 33 pass, 1 live S3
+  skipped; 9 export subpaths; verify-docs ok; security-check OK 43 files).
+  New `test/key-rotation.test.mjs` covers keyrings, rotated replay, single-key
+  compatibility, recipient-scoped dedup, fail-closed tampering and CLI
+  multi-key restore.
 - Live S3: env-gated skip in CI (SURE_WORM_LIVE=1 + endpoint/bucket/credentials).
 - Open risks: live LAN S3 verification delegated to Phase 5 product run;
   fixed-size chunking (content-defined chunking deferred); no version-id handling
   in delete; offline backup decryption still single BackupSecretKey matching
   manifest recipient key IDs.
-- Release: 0.1.2 staged via GitHub OIDC trusted publishing workflow; maintainer
-  approval with 2FA pending (see session report for commit/stage IDs).
+- Release 0.1.2:
+  - Release commit: `4a27528f037ae128f15ced725a310720226de06e`
+  - GitHub Actions on release commit: CI run `49688181838` green; Security gate
+    run `49688182935` green; Publish run `49688182225` green.
+  - npm staging: `@shing.wong/sure-worm@0.1.2` staged with id
+    `d2cbc405-e74a-4218-9d64-da34a845fcb2` (provenance logIndex 4428849273);
+    maintainer 2FA approval at npm Staged Packages pending.
+- Post-release session-state commit recorded separately; package contents for
+  0.1.2 are the release commit tree (dist gitignored, built by prepack).
