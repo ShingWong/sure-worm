@@ -288,3 +288,303 @@ test('retention check flags archive objects without retention', async () => {
     payloadSha256: e1.payloadSha256,
   }), e1.entryHash);
 });
+
+function wrapStore(store, overrides = {}) {
+  return {
+    putObject: (input) => store.putObject(input),
+    headObject: overrides.headObject ?? ((key) => store.headObject(key)),
+    getObject: (key) => store.getObject(key),
+    getObjectRetention: overrides.getObjectRetention ?? ((key) => store.getObjectRetention(key)),
+    deleteObject: (key, options) => store.deleteObject(key, options),
+    listObjectsV2: (options) => store.listObjectsV2(options),
+  };
+}
+
+test('verifyEntries reports structured errors for null, non-object and non-canonical entries', async () => {
+  const keys = await generateSigningKeyPair();
+  const base = await sealEntry({
+    streamId: 's',
+    seqNo: 1,
+    prevEntryHash: GENESIS_HASH,
+    eventType: 'a',
+    occurredAt: '2026-12-15T00:00:00.000Z',
+    payload: { n: 1 },
+    signingKeys: keys.secretKey,
+  });
+
+  for (const bad of [null, undefined, [], 'oops', 42]) {
+    const result = await verifyEntries([bad], { verifyKeys: keys.publicKey, streamId: 's' });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((e) => e.code === 'E_CHAIN_ENTRY' && e.message === 'entry must be a non-null object'));
+  }
+
+  const shifted = await verifyEntries([null, base], { verifyKeys: keys.publicKey, streamId: 's' });
+  assert.equal(shifted.ok, false);
+  assert.ok(shifted.errors.some((e) => e.code === 'E_CHAIN_ENTRY' && e.message === 'entry must be a non-null object'));
+  assert.ok(shifted.errors.some((e) => e.code === 'E_CHAIN_SEQ' && e.message === 'expected seqNo 2, found 1'));
+
+  for (const payload of [undefined, { bad: 1n }]) {
+    const badPayload = { ...base, payload };
+    const result = await verifyEntries([badPayload], { verifyKeys: keys.publicKey, streamId: 's' });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((e) => e.code === 'E_CHAIN_PAYLOAD_HASH'));
+  }
+
+  const badCore = { ...base, provenance: 1n };
+  let result = await verifyEntries([badCore], { verifyKeys: keys.publicKey, streamId: 's' });
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((e) => e.code === 'E_CHAIN_ENTRY_HASH'));
+
+  for (const entryHash of [undefined, 123, Symbol('bad')]) {
+    const badEntryHash = { ...base, entryHash };
+    result = await verifyEntries([badEntryHash], { verifyKeys: keys.publicKey, streamId: 's' });
+    assert.equal(result.ok, false);
+    assert.ok(result.errors.some((e) => e.code === 'E_CHAIN_ENTRY_HASH'));
+  }
+});
+
+test('verifyChain db-vs-s3 tolerates malformed DB entries and flags duplicate seqNo', async () => {
+  const { keys, archive } = await setup();
+  const entries = [];
+  for (let i = 1; i <= 2; i++) {
+    entries.push(await sealNextEntry({
+      archive,
+      streamId: 'book-dup',
+      eventType: 'tx.posted',
+      payload: { i },
+      signingKeys: keys.secretKey,
+    }));
+  }
+
+  let report = await verifyChain({
+    archive,
+    streamId: 'book-dup',
+    verifyKeys: keys.publicKey,
+    mode: 'db-vs-s3',
+    dbEntries: [null, entries[0]],
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_CHAIN_ENTRY' && e.message === 'DB: entry must be a non-null object'));
+
+  report = await verifyChain({
+    archive,
+    streamId: 'book-dup',
+    verifyKeys: keys.publicKey,
+    mode: 'db-vs-s3',
+    dbEntries: [entries[0], entries[1], structuredClone(entries[1])],
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_CHAIN_DUPLICATE_SEQ' && e.seqNo === 2 && e.message.includes('DB:')));
+
+  const duplicateS3Archive = {
+    ...archive,
+    async listEntries(streamId) {
+      const list = await archive.listEntries(streamId);
+      return [...list, structuredClone(list[0])];
+    },
+  };
+  report = await verifyChain({
+    archive: duplicateS3Archive,
+    streamId: 'book-dup',
+    verifyKeys: keys.publicKey,
+    mode: 's3-only',
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_CHAIN_DUPLICATE_SEQ' && e.seqNo === 1));
+
+  report = await verifyChain({
+    archive: duplicateS3Archive,
+    streamId: 'book-dup',
+    verifyKeys: keys.publicKey,
+    mode: 'db-vs-s3',
+    dbEntries: entries,
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_CHAIN_DUPLICATE_SEQ' && e.seqNo === 1));
+});
+
+test('verifyChain distinguishes missing retention from retention check transport failures', async () => {
+  const { keys, archive, store } = await setup();
+  await sealNextEntry({
+    archive,
+    streamId: 'book-ret',
+    eventType: 'tx.posted',
+    payload: { ok: true },
+    signingKeys: keys.secretKey,
+  });
+  const failingArchive = {
+    ...archive,
+    store: wrapStore(store, {
+      async getObjectRetention() {
+        const error = new Error('simulated retention 500');
+        error.code = 'E_S3_HTTP';
+        throw error;
+      },
+    }),
+  };
+  const report = await verifyChain({
+    archive: failingArchive,
+    streamId: 'book-ret',
+    verifyKeys: keys.publicKey,
+    checkRetention: true,
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => (
+    e.code === 'E_RETENTION_CHECK_FAILED'
+    && e.seqNo === 1
+    && e.message.includes('E_S3_HTTP')
+    && e.message.includes('simulated retention 500')
+  )));
+  assert.ok(!report.errors.some((e) => e.code === 'E_RETENTION_MISSING'));
+});
+
+test('verifyChain db-vs-s3 fails fast on non-array dbEntries before touching S3', async () => {
+  const keys = await generateSigningKeyPair();
+  let listCalls = 0;
+  const unusedArchive = {
+    async listEntries() {
+      listCalls += 1;
+      throw new Error('S3 listEntries must not be called');
+    },
+    async getEntry() { throw new Error('unused'); },
+    async putEntry() { throw new Error('unused'); },
+  };
+  for (const dbEntries of [undefined, null, 'not-an-array', {}]) {
+    await assert.rejects(
+      () => verifyChain({
+        archive: unusedArchive,
+        streamId: 's',
+        verifyKeys: keys.publicKey,
+        mode: 'db-vs-s3',
+        dbEntries,
+      }),
+      (error) => error.code === 'E_INVALID_ARGUMENT',
+    );
+  }
+  assert.equal(listCalls, 0);
+});
+
+test('sealEntry validates streamId, eventType and caller-supplied occurredAt', async () => {
+  const keys = await generateSigningKeyPair();
+  const base = {
+    streamId: 's',
+    seqNo: 1,
+    prevEntryHash: GENESIS_HASH,
+    eventType: 'a',
+    occurredAt: '2026-12-15T00:00:00.000Z',
+    payload: { n: 1 },
+    signingKeys: keys.secretKey,
+  };
+  const invalidOverrides = [
+    { streamId: '' },
+    { streamId: '   ' },
+    { streamId: 5 },
+    { eventType: '' },
+    { eventType: '   ' },
+    { eventType: null },
+    { occurredAt: 'not-a-date' },
+    { occurredAt: 12345 },
+  ];
+  for (const overrides of invalidOverrides) {
+    await assert.rejects(
+      () => sealEntry({ ...base, ...overrides }),
+      (error) => error.code === 'E_INVALID_ARGUMENT',
+    );
+  }
+  await assert.rejects(
+    () => sealEntry(null),
+    (error) => error.code === 'E_INVALID_ARGUMENT',
+  );
+});
+
+test('checkLastModified validates archive, handles head failures, missing dates and backwards order', async () => {
+  const { keys, archive, store } = await setup();
+  for (let i = 1; i <= 2; i++) {
+    await sealNextEntry({
+      archive,
+      streamId: 'book-lm',
+      eventType: 'tx.posted',
+      payload: { i },
+      signingKeys: keys.secretKey,
+    });
+  }
+
+  const plainArchive = {
+    listEntries: (streamId) => archive.listEntries(streamId),
+    getEntry: (streamId, seqNo) => archive.getEntry(streamId, seqNo),
+    putEntry: (streamId, entry) => archive.putEntry(streamId, entry),
+  };
+  let report = await verifyChain({
+    archive: plainArchive,
+    streamId: 'book-lm',
+    verifyKeys: keys.publicKey,
+    checkLastModified: true,
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_INVALID_ARGUMENT' && e.message.includes('checkLastModified')));
+
+  const throwingArchive = {
+    ...archive,
+    store: wrapStore(store, {
+      async headObject() {
+        const error = new Error('simulated head 503');
+        error.code = 'E_S3_HTTP';
+        throw error;
+      },
+    }),
+  };
+  report = await verifyChain({
+    archive: throwingArchive,
+    streamId: 'book-lm',
+    verifyKeys: keys.publicKey,
+    checkLastModified: true,
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => (
+    e.code === 'E_LAST_MODIFIED_CHECK_FAILED'
+    && e.seqNo === 1
+    && e.message.includes('E_S3_HTTP')
+    && e.message.includes('simulated head 503')
+  )));
+
+  for (const lastModified of [undefined, '', 'not-a-date']) {
+    const missingArchive = {
+      ...archive,
+      store: wrapStore(store, {
+        async headObject(key) {
+          return { exists: true, key, lastModified };
+        },
+      }),
+    };
+    report = await verifyChain({
+      archive: missingArchive,
+      streamId: 'book-lm',
+      verifyKeys: keys.publicKey,
+      checkLastModified: true,
+    });
+    assert.equal(report.ok, false);
+    assert.ok(report.errors.some((e) => e.code === 'E_LAST_MODIFIED_MISSING' && e.seqNo === 1));
+  }
+
+  const unorderedArchive = {
+    ...archive,
+    store: wrapStore(store, {
+      async headObject(key) {
+        const first = key.endsWith('000000000001.json');
+        return {
+          exists: true,
+          key,
+          lastModified: first ? '2026-12-16T00:00:02.000Z' : '2026-12-16T00:00:01.000Z',
+        };
+      },
+    }),
+  };
+  report = await verifyChain({
+    archive: unorderedArchive,
+    streamId: 'book-lm',
+    verifyKeys: keys.publicKey,
+    checkLastModified: true,
+  });
+  assert.equal(report.ok, false);
+  assert.ok(report.errors.some((e) => e.code === 'E_LAST_MODIFIED_ORDER' && e.seqNo === 2));
+});

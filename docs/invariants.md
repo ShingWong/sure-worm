@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Invariants and evidence
 
-> Status: specified · Package 0.1.2 · License MIT
+> Status: specified · Package 0.1.3 · License MIT
 
 | ID | Statement | Type | Enforcement / evidence |
 |---|---|---|---|
@@ -22,3 +22,4 @@
 | `SURE-WORM-015` | Live S3 tests are skipped unless env-gated, and no private IPs, local host paths, credentials, `.env*`, `*.db` or `.positronic/` are tracked. | hygiene | `test/live-s3.test.mjs`, `scripts/security-check.mjs`, `npm run verify:docs` |
 | `SURE-WORM-016` | Verification APIs accept a single hybrid public key or a rotated keyring array; both signatures on an entry/manifest must resolve to the same key bundle; missing/empty keyrings and mixed bundles fail closed. | key rotation | `src/crypto.ts`, `src/hash-chain.ts`, `src/backup.ts`, `test/key-rotation.test.mjs` |
 | `SURE-WORM-017` | Backup chunk keys are recipient-scoped by the canonical recipient public key; existing chunks are deduplicated only after re-verifying metadata, recipient key IDs and AAD. CLI restore/verify accepts repeated `--verify-key` flags or array/keyring JSON files. | backup integrity | `src/backup.ts`, `src/cli.ts`, `test/key-rotation.test.mjs`, `test/cli.test.mjs` |
+| `SURE-WORM-018` | Verification fails closed without uncaught `TypeError`s on null/non-object/non-canonical entries, non-array `dbEntries`, duplicate `seqNo`, retention transport/auth failures, missing/unparseable/backwards `Last-Modified`, and invalid `sealEntry` inputs; every finding is a structured `E_*` report error or `E_INVALID_ARGUMENT` rejection. | integrity | `src/hash-chain.ts`, `test/chain.test.mjs`, `docs/errors.md` |

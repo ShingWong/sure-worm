@@ -95,11 +95,54 @@ export function entrySignatureMessage(entryHash: string): Uint8Array {
   return utf8(`sure-worm/entry-v1|${entryHash}`);
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return undefined;
+}
+
+function describeError(error: unknown): string {
+  const code = errorCode(error);
+  const message = errorMessage(error);
+  return code ? `${code}: ${message}` : message;
+}
+
+function isEntryObject(entry: unknown): entry is WormEntry {
+  return Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry);
+}
+
+function seqSortValue(entry: unknown): number {
+  if (isEntryObject(entry) && typeof entry.seqNo === 'number' && Number.isFinite(entry.seqNo)) {
+    return entry.seqNo;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
 export async function sealEntry(input: SealEntryInput): Promise<WormEntry> {
+  if (!input || typeof input !== 'object') {
+    fail('E_INVALID_ARGUMENT', 'sealEntry input must be an object');
+  }
+  if (typeof input.streamId !== 'string' || input.streamId.trim().length === 0) {
+    fail('E_INVALID_ARGUMENT', 'streamId must be a non-empty string');
+  }
+  if (typeof input.eventType !== 'string' || input.eventType.trim().length === 0) {
+    fail('E_INVALID_ARGUMENT', 'eventType must be a non-empty string');
+  }
+  if (input.occurredAt !== undefined) {
+    if (typeof input.occurredAt !== 'string' || Number.isNaN(Date.parse(input.occurredAt))) {
+      fail('E_INVALID_ARGUMENT', 'occurredAt must be a valid date string');
+    }
+  }
   if (!Number.isInteger(input.seqNo) || input.seqNo < 1) {
     fail('E_INVALID_ARGUMENT', 'seqNo must be a positive integer');
   }
-  if (!/^[0-9a-f]{64}$/.test(input.prevEntryHash)) {
+  if (typeof input.prevEntryHash !== 'string' || !/^[0-9a-f]{64}$/.test(input.prevEntryHash)) {
     fail('E_CHAIN_PREV_HASH', 'prevEntryHash must be 64 lowercase hex characters');
   }
   const payloadSha256 = computePayloadSha256(input.payload);
@@ -161,8 +204,20 @@ export async function verifyEntries(entries: WormEntry[], options: VerifyEntries
     };
   }
 
-  for (const entry of entries) {
-    const seqNo = typeof entry?.seqNo === 'number' ? entry.seqNo : undefined;
+  const seenSeqNos = new Set<number>();
+  for (const entry of entries as unknown[]) {
+    if (!isEntryObject(entry)) {
+      errors.push({ code: 'E_CHAIN_ENTRY', message: 'entry must be a non-null object' });
+      expectedSeq += 1;
+      continue;
+    }
+    const seqNo = typeof entry.seqNo === 'number' ? entry.seqNo : undefined;
+    if (seqNo !== undefined) {
+      if (seenSeqNos.has(seqNo)) {
+        errors.push({ code: 'E_CHAIN_DUPLICATE_SEQ', seqNo, message: `duplicate seqNo ${seqNo}` });
+      }
+      seenSeqNos.add(seqNo);
+    }
     if (entry.envelopeVersion !== ENTRY_ENVELOPE_VERSION) {
       errors.push({ code: 'E_CHAIN_ENTRY', seqNo, message: `unsupported envelopeVersion ${String(entry.envelopeVersion)}` });
     }
@@ -177,40 +232,68 @@ export async function verifyEntries(entries: WormEntry[], options: VerifyEntries
     } else if (entry.prevEntryHash !== expectedPrev) {
       errors.push({ code: 'E_CHAIN_PREV_HASH', seqNo, message: `prevEntryHash does not link to seqNo ${expectedSeq - 1}` });
     }
-    const expectedPayloadSha = computePayloadSha256(entry.payload);
-    if (entry.payloadSha256 !== expectedPayloadSha) {
+    let expectedPayloadSha: string | undefined;
+    try {
+      expectedPayloadSha = computePayloadSha256(entry.payload);
+    } catch (error) {
+      errors.push({
+        code: 'E_CHAIN_PAYLOAD_HASH',
+        seqNo,
+        message: `payload cannot be canonicalized: ${describeError(error)}`,
+      });
+    }
+    if (expectedPayloadSha !== undefined && entry.payloadSha256 !== expectedPayloadSha) {
       errors.push({ code: 'E_CHAIN_PAYLOAD_HASH', seqNo, message: 'payloadSha256 does not match canonical payload' });
     }
-    const expectedEntryHash = computeEntryHash({
-      envelopeVersion: entry.envelopeVersion,
-      streamId: entry.streamId,
-      companyId: entry.companyId,
-      bookId: entry.bookId,
-      seqNo: entry.seqNo,
-      eventType: entry.eventType,
-      occurredAt: entry.occurredAt,
-      prevEntryHash: entry.prevEntryHash,
-      provenance: entry.provenance,
-      payload: entry.payload,
-      payloadSha256: entry.payloadSha256,
-    });
-    if (entry.entryHash !== expectedEntryHash) {
+    let expectedEntryHash: string | undefined;
+    try {
+      expectedEntryHash = computeEntryHash({
+        envelopeVersion: entry.envelopeVersion,
+        streamId: entry.streamId,
+        companyId: entry.companyId,
+        bookId: entry.bookId,
+        seqNo: entry.seqNo,
+        eventType: entry.eventType,
+        occurredAt: entry.occurredAt,
+        prevEntryHash: entry.prevEntryHash,
+        provenance: entry.provenance,
+        payload: entry.payload,
+        payloadSha256: entry.payloadSha256,
+      });
+    } catch (error) {
+      errors.push({
+        code: 'E_CHAIN_ENTRY_HASH',
+        seqNo,
+        message: `entry core cannot be canonicalized: ${describeError(error)}`,
+      });
+    }
+    if (typeof entry.entryHash !== 'string') {
+      errors.push({ code: 'E_CHAIN_ENTRY_HASH', seqNo, message: 'entryHash must be a string' });
+    } else if (expectedEntryHash !== undefined && entry.entryHash !== expectedEntryHash) {
       errors.push({ code: 'E_CHAIN_ENTRY_HASH', seqNo, message: 'entryHash does not match canonical entry core' });
     }
-    if (options.checkSignatures !== false) {
-      const signatureResult = await verifyHybrid(
-        entrySignatureMessage(entry.entryHash),
-        entry.signatures,
-        options.verifyKeys,
-      );
-      for (const error of signatureResult.errors) {
-        errors.push({ code: error.code, seqNo, message: error.message });
+    if (options.checkSignatures !== false && typeof entry.entryHash === 'string') {
+      try {
+        const signatureResult = await verifyHybrid(
+          entrySignatureMessage(entry.entryHash),
+          entry.signatures,
+          options.verifyKeys,
+        );
+        for (const error of signatureResult.errors) {
+          errors.push({ code: error.code, seqNo, message: error.message });
+        }
+      } catch (error) {
+        errors.push({
+          code: 'E_CHAIN_ENTRY_HASH',
+          seqNo,
+          message: `entry signature message failed: ${describeError(error)}`,
+        });
       }
     }
-    expectedPrev = entry.entryHash;
-    expectedSeq = entry.seqNo + 1;
-    lastSeq = entry.seqNo;
-    lastHash = entry.entryHash;
+    expectedPrev = typeof entry.entryHash === 'string' ? entry.entryHash : expectedPrev;
+    expectedSeq = typeof entry.seqNo === 'number' ? entry.seqNo + 1 : expectedSeq + 1;
+    if (typeof entry.seqNo === 'number') lastSeq = entry.seqNo;
+    if (typeof entry.entryHash === 'string') lastHash = entry.entryHash;
   }
 
   return {
@@ -353,6 +436,9 @@ export interface VerifyChainResult {
 export async function verifyChain(options: VerifyChainOptions): Promise<VerifyChainResult> {
   const mode = options.mode ?? 's3-only';
   const errors: VerifyError[] = [];
+  if (mode === 'db-vs-s3' && !Array.isArray(options.dbEntries)) {
+    fail('E_INVALID_ARGUMENT', 'db-vs-s3 verification requires dbEntries');
+  }
   const s3Entries = await options.archive.listEntries(options.streamId);
   const s3Result = await verifyEntries(s3Entries, {
     verifyKeys: options.verifyKeys,
@@ -367,7 +453,12 @@ export async function verifyChain(options: VerifyChainOptions): Promise<VerifyCh
       fail('E_INVALID_ARGUMENT', 'db-vs-s3 verification requires dbEntries');
     }
     dbCount = dbEntries.length;
-    const sortedDb = [...dbEntries].sort((a, b) => a.seqNo - b.seqNo);
+    const sortedDb = [...dbEntries].sort((a, b) => {
+      const aSeq = seqSortValue(a);
+      const bSeq = seqSortValue(b);
+      if (aSeq === bSeq) return 0;
+      return aSeq < bSeq ? -1 : 1;
+    });
     const dbResult = await verifyEntries(sortedDb, {
       verifyKeys: options.verifyKeys,
       streamId: options.streamId,
@@ -375,19 +466,37 @@ export async function verifyChain(options: VerifyChainOptions): Promise<VerifyCh
     for (const error of dbResult.errors) {
       errors.push({ ...error, code: error.code === 'E_CHAIN_SEQ' ? 'E_DB_CHAIN_SEQ' : error.code, message: `DB: ${error.message}` });
     }
-    const dbBySeq = new Map(sortedDb.map((entry) => [entry.seqNo, entry]));
-    const s3BySeq = new Map(s3Entries.map((entry) => [entry.seqNo, entry]));
-    for (const entry of sortedDb) {
+    const indexBySeq = (list: unknown[]): Map<number, WormEntry> => {
+      const indexed = new Map<number, WormEntry>();
+      for (const entry of list) {
+        if (!isEntryObject(entry) || typeof entry.seqNo !== 'number') continue;
+        if (!indexed.has(entry.seqNo)) indexed.set(entry.seqNo, entry);
+      }
+      return indexed;
+    };
+    const dbBySeq = indexBySeq(sortedDb);
+    const s3BySeq = indexBySeq(s3Entries);
+    for (const entry of sortedDb as unknown[]) {
+      if (!isEntryObject(entry) || typeof entry.seqNo !== 'number') continue;
       const remote = s3BySeq.get(entry.seqNo);
       if (!remote) {
         errors.push({ code: 'E_DB_MISSING_S3', seqNo: entry.seqNo, message: 'DB entry is missing from S3' });
         continue;
       }
-      if (remote.entryHash !== entry.entryHash || canonicalJson(remote) !== canonicalJson(entry)) {
+      let differs = remote.entryHash !== entry.entryHash;
+      if (!differs) {
+        try {
+          differs = canonicalJson(remote) !== canonicalJson(entry);
+        } catch {
+          differs = true;
+        }
+      }
+      if (differs) {
         errors.push({ code: 'E_DB_MISMATCH', seqNo: entry.seqNo, message: 'DB entry differs from S3 entry' });
       }
     }
-    for (const entry of s3Entries) {
+    for (const entry of s3Entries as unknown[]) {
+      if (!isEntryObject(entry) || typeof entry.seqNo !== 'number') continue;
       if (!dbBySeq.has(entry.seqNo)) {
         errors.push({ code: 'E_S3_MISSING_DB', seqNo: entry.seqNo, message: 'S3 entry is missing from the DB' });
       }
@@ -401,9 +510,20 @@ export async function verifyChain(options: VerifyChainOptions): Promise<VerifyCh
     if (!store || typeof archiveKey !== 'function') {
       errors.push({ code: 'E_INVALID_ARGUMENT', message: 'checkRetention requires an object-store chain archive' });
     } else {
-      for (const entry of s3Entries) {
+      for (const entry of s3Entries as unknown[]) {
+        if (!isEntryObject(entry) || typeof entry.seqNo !== 'number') continue;
         const key = archiveKey(options.streamId, entry.seqNo);
-        const retention = await store.getObjectRetention(key).catch(() => null);
+        let retention: Awaited<ReturnType<WormObjectStore['getObjectRetention']>>;
+        try {
+          retention = await store.getObjectRetention(key);
+        } catch (error) {
+          errors.push({
+            code: 'E_RETENTION_CHECK_FAILED',
+            seqNo: entry.seqNo,
+            message: `retention check failed for ${key}: ${describeError(error)}`,
+          });
+          continue;
+        }
         if (!retention) {
           errors.push({ code: 'E_RETENTION_MISSING', seqNo: entry.seqNo, message: `no Object Lock retention on ${key}` });
         } else {
@@ -419,13 +539,36 @@ export async function verifyChain(options: VerifyChainOptions): Promise<VerifyCh
     }
   }
 
-  if (options.checkLastModified && typeof (options.archive as ObjectChainArchive).entryKey === 'function') {
+  if (options.checkLastModified) {
     const store = (options.archive as ObjectChainArchive).store;
-    let previous = -Infinity;
-    for (const entry of s3Entries) {
-      const head = await store.headObject((options.archive as ObjectChainArchive).entryKey(options.streamId, entry.seqNo));
-      const stamp = head.lastModified ? Date.parse(head.lastModified) : NaN;
-      if (!Number.isNaN(stamp)) {
+    const archiveKey = (options.archive as ObjectChainArchive).entryKey;
+    if (!store || typeof archiveKey !== 'function') {
+      errors.push({ code: 'E_INVALID_ARGUMENT', message: 'checkLastModified requires an object-store chain archive' });
+    } else {
+      let previous = -Infinity;
+      for (const entry of s3Entries as unknown[]) {
+        if (!isEntryObject(entry) || typeof entry.seqNo !== 'number') continue;
+        const key = archiveKey(options.streamId, entry.seqNo);
+        let head: Awaited<ReturnType<WormObjectStore['headObject']>>;
+        try {
+          head = await store.headObject(key);
+        } catch (error) {
+          errors.push({
+            code: 'E_LAST_MODIFIED_CHECK_FAILED',
+            seqNo: entry.seqNo,
+            message: `Last-Modified check failed for ${key}: ${describeError(error)}`,
+          });
+          continue;
+        }
+        if (!head || typeof head.lastModified !== 'string' || head.lastModified.length === 0) {
+          errors.push({ code: 'E_LAST_MODIFIED_MISSING', seqNo: entry.seqNo, message: `missing Last-Modified on ${key}` });
+          continue;
+        }
+        const stamp = Date.parse(head.lastModified);
+        if (Number.isNaN(stamp)) {
+          errors.push({ code: 'E_LAST_MODIFIED_MISSING', seqNo: entry.seqNo, message: `unparseable Last-Modified on ${key}` });
+          continue;
+        }
         if (stamp < previous) {
           errors.push({ code: 'E_LAST_MODIFIED_ORDER', seqNo: entry.seqNo, message: 'S3 Last-Modified moved backwards' });
         }

@@ -7,7 +7,7 @@ its `--agent` error envelope.
 
 | Code | Source | Meaning / recovery |
 |---|---|---|
-| `E_INVALID_ARGUMENT` | multiple | A required argument is missing or malformed (wrong type, bad hex/base64url, bad date/length). Fix the call. |
+| `E_INVALID_ARGUMENT` | multiple | A required argument is missing or malformed (wrong type, bad hex/base64url, bad date/length, empty `streamId`/`eventType`, invalid `occurredAt`, non-array `dbEntries` in `db-vs-s3`, or a non-object archive passed to `checkRetention`/`checkLastModified`). Fix the call. |
 | `E_CANONICAL_VALUE` | `canon` | Canonical JSON refuses `bigint`, non-finite numbers, `undefined`, functions or symbols. Encode exact integers as strings. |
 | `E_UNEXPECTED` | `errors` | A non-`SureWormError` was caught and wrapped; inspect `details.cause`. |
 | `E_KEY_MISMATCH` | `crypto`, `backup` | Signature or encrypted-envelope key ID does not match the supplied key (or no bundle in a verification keyring matches both hybrid key IDs). Use the matching public/secret key or include the rotated key in `verifyKeys`. |
@@ -20,17 +20,21 @@ its `--agent` error envelope.
 | `E_CHUNK_HASH_MISMATCH` | `backup` | Encrypted chunk checksum, chunk metadata, recipient key IDs/AAD, or decrypted plaintext hash/length disagrees with the manifest or requested recipient. Do not restore or reuse tampered data. |
 | `E_CHAIN_SEQ` | `hash-chain` | Entry `seqNo` is not contiguous from the expected start. |
 | `E_CHAIN_PREV_HASH` | `hash-chain` | `prevEntryHash` is malformed or does not link to the previous `entryHash`. |
-| `E_CHAIN_PAYLOAD_HASH` | `hash-chain` | `payloadSha256` does not match canonical payload bytes. |
-| `E_CHAIN_ENTRY_HASH` | `hash-chain` | `entryHash` does not match the canonical entry core. |
-| `E_CHAIN_ENTRY` | `hash-chain` | Unsupported `envelopeVersion` on an entry. |
+| `E_CHAIN_PAYLOAD_HASH` | `hash-chain` | `payloadSha256` does not match canonical payload bytes, or the payload cannot be canonicalized/hashed (for example `undefined`, `bigint` or another unsupported canonical value). |
+| `E_CHAIN_ENTRY_HASH` | `hash-chain` | `entryHash` is not a string, does not match the canonical entry core, or the entry core/signature message cannot be canonicalized or constructed (for example a non-canonical provenance value). |
+| `E_CHAIN_ENTRY` | `hash-chain` | An entry is not a non-null object or has an unsupported `envelopeVersion`. |
 | `E_CHAIN_STREAM` | `hash-chain` | Entry `streamId` does not match the stream being verified. |
+| `E_CHAIN_DUPLICATE_SEQ` | `hash-chain` | More than one entry in the S3 or DB list carries the same numeric `seqNo`; duplicate entries are reported explicitly instead of silently overwriting each other. |
 | `E_DB_CHAIN_SEQ` | `hash-chain` | In `db-vs-s3` mode the local DB entry sequence has a gap or mismatch. |
 | `E_DB_MISMATCH` | `hash-chain` | A DB entry differs from the S3 entry at the same `seqNo`. Treat as local tampering. |
 | `E_DB_MISSING_S3` | `hash-chain` | A DB entry has no corresponding S3 archive entry. |
 | `E_S3_MISSING_DB` | `hash-chain` | An S3 entry is absent from the local DB. |
-| `E_RETENTION_MISSING` | `hash-chain` | `checkRetention` found no Object Lock retention on an entry object. |
+| `E_RETENTION_MISSING` | `hash-chain` | `checkRetention` found no Object Lock retention (`getObjectRetention` returned `null`, including HTTP 404) on an entry object. |
+| `E_RETENTION_CHECK_FAILED` | `hash-chain` | `checkRetention` could not read retention because `getObjectRetention` threw a transport, auth or 5xx error; the underlying code and message are preserved in the error message. Retry or fix access before trusting the report. |
 | `E_RETENTION_MODE` | `hash-chain` | Object Lock mode is not `COMPLIANCE` or `GOVERNANCE`. |
 | `E_RETENTION_DATE` | `hash-chain` | Object Lock retain-until date is not parseable. |
+| `E_LAST_MODIFIED_MISSING` | `hash-chain` | `checkLastModified` received a `headObject` result with a missing, empty or unparseable `Last-Modified` header. |
+| `E_LAST_MODIFIED_CHECK_FAILED` | `hash-chain` | `checkLastModified` could not call `headObject` (transport/auth/5xx error); the underlying code and message are preserved in the error message. |
 | `E_LAST_MODIFIED_ORDER` | `hash-chain` | S3 `Last-Modified` timestamps moved backwards along the chain. |
 | `E_S3_HTTP` | `s3` | S3 returned an unexpected HTTP status (`retryable` for 5xx/429). |
 | `E_S3_PRECONDITION` | `s3` | S3 returned 412 (typically `If-None-Match: *` on an existing immutable object). |

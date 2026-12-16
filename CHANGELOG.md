@@ -1,6 +1,34 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## [0.1.3] - 2026-12-16
+
+### Fail-closed chain verification hardening
+
+- `verifyEntries` now reports null/non-object/array entries as structured
+  `E_CHAIN_ENTRY` errors (advancing the expected sequence) instead of throwing
+  a `TypeError`; payload or entry-core canonicalization failures and non-string
+  `entryHash` values emit `E_CHAIN_PAYLOAD_HASH` / `E_CHAIN_ENTRY_HASH`, and
+  duplicate `seqNo` entries emit `E_CHAIN_DUPLICATE_SEQ`.
+- `verifyChain({ mode: 'db-vs-s3' })` validates `dbEntries` is an array before
+  calling `listEntries` on S3 (`E_INVALID_ARGUMENT`), sorts DB entries
+  null-safely so malformed elements reach `verifyEntries`, and indexes DB/S3
+  entries without silently overwriting duplicate sequence numbers.
+- `checkRetention` no longer swallows `getObjectRetention` transport/auth/5xx
+  failures: `null` (HTTP 404/absent retention) remains `E_RETENTION_MISSING`,
+  while thrown errors report `E_RETENTION_CHECK_FAILED` preserving the
+  underlying code and message.
+- `checkLastModified` requires an object-store archive (`E_INVALID_ARGUMENT`
+  when `store`/`entryKey` is missing), catches `headObject` failures as
+  `E_LAST_MODIFIED_CHECK_FAILED`, flags missing/unparseable `Last-Modified` as
+  `E_LAST_MODIFIED_MISSING`, and retains `E_LAST_MODIFIED_ORDER` for backwards
+  timestamps.
+- `sealEntry` validates non-empty string `streamId` and `eventType`, parseable
+  caller-supplied `occurredAt`, and string `prevEntryHash` with
+  `E_INVALID_ARGUMENT` / `E_CHAIN_PREV_HASH`.
+- Zero new runtime dependencies; regression tests in `test/chain.test.mjs` and
+  updated error documentation in `docs/errors.md`.
+
 ## [0.1.2] - 2026-12-15
 
 ### Key rotation and backup integrity (REV-ACC-5-011)

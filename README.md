@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # sure-worm
 
-**Status: scaffolded (version 0.1.2).**
+**Status: scaffolded (version 0.1.3).**
 
 Hybrid post-quantum provenance, S3 Object Lock WORM, SHA-256 hash chains and
 epoch-pinned chunked encrypted backups for the [Sure stack](https://github.com/ShingWong).

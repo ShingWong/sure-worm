@@ -296,6 +296,37 @@ source-compatible.
   legacy unscoped path when called without a recipient; `createBackup` always
   passes the recipient and writes scoped paths. Zero new runtime dependencies.
 
+## ADR-013 — 0.1.3 verification hardening
+
+Dated 2026-12-16. Extends ADR-007 and hardens input/verification edges without
+changing the canonical envelope, hashing formats or signatures; zero new runtime
+dependencies.
+
+- **Malformed entries fail closed.** `verifyEntries` rejects `null`, non-object
+  or array elements with `E_CHAIN_ENTRY` (`entry must be a non-null object`),
+  advances the expected sequence and continues so later entries are still
+  checked. Payload canonicalization failures emit `E_CHAIN_PAYLOAD_HASH`;
+  entry-core canonicalization failures and non-string `entryHash` values emit
+  `E_CHAIN_ENTRY_HASH` instead of throwing. Duplicate numeric `seqNo` values are
+  reported as `E_CHAIN_DUPLICATE_SEQ`.
+- **DB-vs-S3 comparisons.** `verifyChain({mode:'db-vs-s3'})` validates
+  `options.dbEntries` is an array before reading S3 (`E_INVALID_ARGUMENT`).
+  DB sorting is null-safe so malformed elements reach `verifyEntries`, maps are
+  indexed null-safely without silently overwriting duplicate `seqNo` entries,
+  and canonical DB/S3 comparisons fail closed on non-canonical values.
+- **Retention checks are not swallowed.** `checkRetention` distinguishes
+  `getObjectRetention` returning `null` (HTTP 404/absent retention →
+  `E_RETENTION_MISSING`) from thrown transport/auth/5xx errors
+  (`E_RETENTION_CHECK_FAILED` with the underlying code and message in the
+  report message). `checkLastModified` requires an object-store archive
+  (`E_INVALID_ARGUMENT`), catches `headObject` failures as
+  `E_LAST_MODIFIED_CHECK_FAILED`, flags missing/unparseable `Last-Modified` as
+  `E_LAST_MODIFIED_MISSING`, and keeps `E_LAST_MODIFIED_ORDER` for backwards
+  timestamps.
+- **Seal input validation.** `sealEntry` rejects non-object input, empty/non-string
+  `streamId` or `eventType`, invalid caller-supplied `occurredAt`, and non-string
+  `prevEntryHash` with `E_INVALID_ARGUMENT` / `E_CHAIN_PREV_HASH`.
+
 ## Honest limits / deferred
 
 - Chunking is fixed-size, not content-defined; shifting inserts can change later
