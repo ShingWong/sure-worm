@@ -1,41 +1,52 @@
 <!-- SPDX-License-Identifier: MIT -->
 # sure-worm session state
 
-- Date: 2026-12-15
-- Milestone: 0.1.2 key rotation + recipient-aware backup dedup (REV-ACC-5-011)
+- Date: 2026-12-16
+- Milestone: 0.1.3 fail-closed chain verification hardening (Phase 6B upstream review)
 - Repo: https://github.com/ShingWong/sure-worm (public, MIT)
 - Brain: sure-worm (uuid: 84fce58f-73b4-4cbd-9981-fc9f01bd820e, long_term/local)
 - Decisions:
-  - `HybridSignatureVerifyKeys = HybridSignaturePublicKey | readonly
-    HybridSignaturePublicKey[]` accepted by `verifyHybrid`, `verifyEntries`,
-    `verifyChain`, `verifyManifestSignature`, `restoreBackup`, `replayEvents`,
-    `restoreBackupAndReplay`; both signatures must resolve to one key bundle.
-  - `restoreBackup`/`replayEvents` fail `E_SIG_KEYS_MISSING` on absent/empty
-    keyrings; single-key callers remain backwards compatible.
-  - Chunk keys are recipient-scoped:
-    `backups/<epoch>/chunks/<recipientScope>/<chunkId>.enc` where scope is
-    fingerprint of canonical recipient public key. Dedup re-verifies chunk
-    metadata, encrypted recipient key IDs, suite/version and AAD. Restore also
-    checks chunk recipient IDs/AAD against the signed manifest.
-  - CLI `verify`/`backup.restore` accept repeated `--verify-key` flags and JSON
-    array / `{verifyKeys:[...]}` keyring files; `--agent` accepts array
-    `verifyKey`. `CLI_VERSION` bumped to 0.1.2.
-- Verification: `npm run ci` passed locally (34 tests: 33 pass, 1 live S3
-  skipped; 9 export subpaths; verify-docs ok; security-check OK 43 files).
-  New `test/key-rotation.test.mjs` covers keyrings, rotated replay, single-key
-  compatibility, recipient-scoped dedup, fail-closed tampering and CLI
-  multi-key restore.
+  - `verifyEntries` rejects null/non-object/array elements with
+    `E_CHAIN_ENTRY` ("entry must be a non-null object"), advances `expectedSeq`
+    and continues; payload/entry-core canonicalization failures and non-string
+    `entryHash` emit structured `E_CHAIN_PAYLOAD_HASH` / `E_CHAIN_ENTRY_HASH`;
+    duplicate numeric `seqNo` emits `E_CHAIN_DUPLICATE_SEQ`.
+  - `verifyChain({mode:'db-vs-s3'})` fails fast with `E_INVALID_ARGUMENT` on
+    non-array `dbEntries` before any S3 `listEntries`/`verifyEntries` call; DB
+    sort is null-safe so malformed elements reach `verifyEntries`; DB/S3 maps
+    index without silently overwriting duplicate `seqNo`; canonical DB/S3
+    comparison fails closed on non-canonical values.
+  - `checkRetention` distinguishes `null` (HTTP 404/absent retention →
+    `E_RETENTION_MISSING`) from thrown transport/auth/5xx errors
+    (`E_RETENTION_CHECK_FAILED`, underlying code/message preserved).
+  - `checkLastModified` requires object-store archive (`E_INVALID_ARGUMENT`),
+    catches `headObject` failures as `E_LAST_MODIFIED_CHECK_FAILED`, flags
+    missing/unparseable `Last-Modified` as `E_LAST_MODIFIED_MISSING`, and keeps
+    `E_LAST_MODIFIED_ORDER` for backwards timestamps.
+  - `sealEntry` validates non-empty string `streamId`/`eventType`, parseable
+    caller-supplied `occurredAt`, and string `prevEntryHash`.
+  - Zero new runtime dependencies; docs updated (`docs/errors.md`,
+    `docs/design.md` ADR-013, `docs/invariants.md` SURE-WORM-018, `docs/index.md`,
+    README banner 0.1.3, CHANGELOG).
+- Verification: `npm run ci` passed locally (40 tests: 39 pass, 1 live S3
+  skipped; 9 export subpaths; verify-docs ok including `--base 85ea243`;
+  security-check OK 44 files). New regression tests in `test/chain.test.mjs`
+  cover null/non-object/non-canonical entries, malformed/duplicate `dbEntries`
+  and `s3Entries`, retention transport failures, fail-fast invalid `dbEntries`,
+  `sealEntry` validation, and `checkLastModified` archive/head/missing/order
+  behavior.
 - Live S3: env-gated skip in CI (SURE_WORM_LIVE=1 + endpoint/bucket/credentials).
 - Open risks: live LAN S3 verification delegated to Phase 5 product run;
   fixed-size chunking (content-defined chunking deferred); no version-id handling
   in delete; offline backup decryption still single BackupSecretKey matching
   manifest recipient key IDs.
-- Release 0.1.2:
-  - Release commit: `4a27528f037ae128f15ced725a310720226de06e`
-  - GitHub Actions on release commit: CI run `49688181838` green; Security gate
-    run `49688182935` green; Publish run `49688182225` green.
-  - npm staging: `@shing.wong/sure-worm@0.1.2` staged with id
-    `d2cbc405-e74a-4218-9d64-da34a845fcb2` (provenance logIndex 4428849273);
+- Release 0.1.3:
+  - Release commit: `7126d59a85ebc9d30672e12a683e94c5b62b5af3`
+  - GitHub Actions on release commit: CI run `49840074176` green; Security gate
+    run `49840075744` green; Publish run `49840074182` green.
+  - npm staging: `@shing.wong/sure-worm@0.1.3` staged with id
+    `a11bad78-567a-4b8f-8330-6de2d421d070` (provenance logIndex 4438319448);
     maintainer 2FA approval at npm Staged Packages pending.
-- Post-release session-state commit recorded separately; package contents for
-  0.1.2 are the release commit tree (dist gitignored, built by prepack).
+- Post-release session-state commit records this state separately; package
+  contents for 0.1.3 are the release commit tree (dist gitignored, built by
+  prepack).
