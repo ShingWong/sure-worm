@@ -17,8 +17,8 @@ import {
   signHybrid,
   verifyHybrid,
   type HybridSignature,
-  type HybridSignaturePublicKey,
   type HybridSignatureSecretKey,
+  type HybridSignatureVerifyKeys,
 } from './crypto.js';
 import type { WormObjectStore, ObjectLockMode } from './objects.js';
 
@@ -136,7 +136,7 @@ export interface VerifyEntriesResult {
 }
 
 export interface VerifyEntriesOptions {
-  verifyKeys: HybridSignaturePublicKey;
+  verifyKeys: HybridSignatureVerifyKeys;
   streamId?: string;
   startSeqNo?: number;
   genesisHash?: string;
@@ -329,7 +329,7 @@ export async function sealNextEntry(input: SealNextEntryInput): Promise<WormEntr
 export interface VerifyChainOptions {
   archive: ChainArchive;
   streamId: string;
-  verifyKeys: HybridSignaturePublicKey;
+  verifyKeys: HybridSignatureVerifyKeys;
   mode?: 's3-only' | 'db-vs-s3';
   dbEntries?: WormEntry[];
   checkRetention?: boolean;

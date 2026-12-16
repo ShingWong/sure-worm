@@ -22,15 +22,19 @@ is portable (Node 22, browsers, Android WebView, WebCrypto + `@noble/post-quantu
    JSON.stringify manually before hashing; BigInt is refused — encode exact
    integers as strings.
 3. **Live hosts hold only `BackupPublicKey`.** `createBackup` needs the public
-   key; `restoreBackup` needs `BackupSecretKey` plus `verifyKeys`. Never send a
-   secret key to a server or put it in argv; pass key files only to the offline
-   restore CLI.
+   key; `restoreBackup` needs `BackupSecretKey` plus `verifyKeys` (one
+   `HybridSignaturePublicKey` or a rotated keyring array
+   `HybridSignaturePublicKey[]`). Never send a secret key to a server or put it
+   in argv; pass key files only to the offline restore CLI.
 4. **Every epoch object shares one `retainUntil`.** Compute it with
    `computeEpoch(date, {granularity, retentionDays})`:
    `retainUntil = epochEnd + retentionDays` (UTC weekly/monthly epoch). Chunk
-   keys are `backups/<epoch>/chunks/<sha256>.enc`; daily backups dedupe by
-   plaintext SHA-256 (`uploadedChunks` / `dedupedChunks`). Every manifest is a
-   complete 1-step restore recipe.
+   keys are recipient-scoped:
+   `backups/<epoch>/chunks/<recipientScope>/<sha256>.enc`. Daily backups dedupe
+   only identical plaintext + recipient key config after re-verifying metadata,
+   recipient key IDs and AAD (`uploadedChunks` / `dedupedChunks`); the same
+   plaintext for a different recipient is uploaded separately. Every manifest
+   is a complete 1-step restore recipe.
 5. **WORM writes never overwrite.** `putObject` defaults to
    `If-None-Match: *` and sends `x-amz-checksum-sha256`; lock mode must be
    `COMPLIANCE` or `GOVERNANCE` with an explicit `retainUntil`. `deleteObject`
@@ -43,10 +47,15 @@ is portable (Node 22, browsers, Android WebView, WebCrypto + `@noble/post-quantu
    `mode:'db-vs-s3'` additionally verifies `dbEntries` and compares both sides.
    To detect local DB tampering, compare local entries against S3 — never only
    re-verify the local array.
-7. **Restore requires the signed manifest.** `restoreBackup` always verifies
-   `manifestSha256` + both hybrid signatures (`verifyKeys` is required), checks
-   the recipient key ids and chunk hashes, then decrypts. After restoring a
-   snapshot anchored at `wormAnchor.seqNo/hash`, use `replayEvents` or
+7. **Restore requires the signed manifest and supports rotated keyrings.**
+   `restoreBackup` always verifies `manifestSha256` + both hybrid signatures
+   (`verifyKeys` is required, single key or keyring array), checks the recipient
+   key ids plus chunk hashes/recipient metadata/AAD, then decrypts. Keyring
+   verification requires both hybrid signatures on an entry/manifest to resolve
+   to the same key bundle, so pass `[currentKey, ...oldKeys]` when restoring or
+   replaying across `key.rotated`. In the CLI, repeat `--verify-key` or pass a
+   JSON array / `{"verifyKeys":[...]}` file. After restoring a snapshot
+   anchored at `wormAnchor.seqNo/hash`, use `replayEvents` or
    `restoreBackupAndReplay` to verify continuity from that anchor and apply
    later entries in `seqNo` order.
 8. **Runtime selection is automatic.** Node `>=24.7` prefers native

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # sure-worm
 
-**Status: scaffolded (version 0.1.1).**
+**Status: scaffolded (version 0.1.2).**
 
 Hybrid post-quantum provenance, S3 Object Lock WORM, SHA-256 hash chains and
 epoch-pinned chunked encrypted backups for the [Sure stack](https://github.com/ShingWong).
@@ -128,10 +128,15 @@ const report = await verifyChain({
 - Epochs are UTC: `monthly` (`epoch-YYYY-MM`) or `weekly` (`epoch-YYYY-Www`).
 - Every chunk and manifest in an epoch shares one uniform
   `retainUntil = epochEnd + retentionDays`; there is no cross-epoch dependency.
-- Chunks are fixed-size (default 64 KiB) and keyed by plaintext SHA-256, so
-  unchanged chunks are skipped (`dedupedChunks`) across daily backups.
+- Chunks are fixed-size (default 64 KiB) and keyed by plaintext SHA-256 plus
+  the recipient public-key configuration, so unchanged chunks for the same
+  recipient are skipped (`dedupedChunks`) across daily backups while the same
+  plaintext for a different recipient is stored separately.
 - Each chunk is encrypted with a fresh DEK wrapped for the recipient public key,
-  written under `backups/<epoch>/chunks/<sha256>.enc`.
+  written under
+  `backups/<epoch>/chunks/<recipientScope>/<sha256>.enc`, where
+  `recipientScope` is derived from the canonical recipient public key. Dedup
+  re-validates chunk metadata, recipient key IDs and AAD before reuse.
 - The manifest is signed with `Ed25519 + ML-DSA-65`, anchored to
   `wormAnchor.seqNo` / `wormAnchor.hash`, and stored at
   `backups/<epoch>/manifests/<backupId>.json`.
@@ -158,12 +163,54 @@ const restored = await restoreBackupAndReplay({
   store,
   manifestId: backup.manifest.backupId,
   secretKey: backupKeys.secretKey,
-  verifyKeys: keys.publicKey,
+  verifyKeys: keys.publicKey, // single key still works; arrays are accepted too
   archive,
   streamId: 'book-1',
   apply: (entry) => applyEventToRestoredDb(entry),
 });
 ```
+
+### Key rotation and multi-key verification
+
+`verifyKeys` accepts either one `HybridSignaturePublicKey` (backwards
+compatible with 0.1.x callers) or a keyring array
+`HybridSignatureVerifyKeys = HybridSignaturePublicKey[]`. Keyrings work
+across all verification/restore surfaces:
+
+- `verifyHybrid(message, signatures, keyring)`
+- `verifyEntries(entries, { verifyKeys: keyring, ... })`
+- `verifyChain({ verifyKeys: keyring, ... })`
+- `verifyManifestSignature(manifest, keyring)`
+- `restoreBackup({ verifyKeys: keyring, ... })`
+- `replayEvents({ verifyKeys: keyring, ... })`
+- `restoreBackupAndReplay({ verifyKeys: keyring, ... })`
+
+For offline restore with rotated signing keys (for example a
+`SURE_ACCOUNTING_WORM_OLD_KEYS` keyring), pass the newest public key followed
+by retired public keys:
+
+```ts
+const verifyKeys = [newSigningKeys.publicKey, ...oldSigningKeys];
+
+const restored = await restoreBackupAndReplay({
+  store,
+  manifestId,
+  secretKey: offlineBackupSecretKey,
+  verifyKeys, // manifests/entries signed by either generation verify
+  archive,
+  streamId: 'book-1',
+  apply,
+});
+```
+
+Each entry or manifest's `ed25519` and `ml-dsa-65` signatures must resolve to
+the **same** key bundle in the keyring; mixed-bundle signatures, missing keys,
+empty keyrings and tampering fail closed. Keep retired public keys available
+until all pre-rotation entries/manifests are beyond retention/restore needs.
+Only public verification keys are needed on the restore host; the offline
+`BackupSecretKey` must still match the manifest's `encryption.recipient` key IDs
+(recipient key rotation creates separate recipient-scoped chunk objects in the
+same epoch).
 
 ## CLI and `--agent`
 
@@ -175,6 +222,10 @@ sure-worm backup.create --store ./worm-store --source snapshot.bin \
   --date 2026-12-15T00:00:00Z --retention-days 90 --agent
 sure-worm backup.restore --store ./worm-store --manifest-id <id> \
   --secret-key backup-secret.json --verify-key verify-key.json --out restored.bin --agent
+# Rotated keyring: repeat --verify-key or point it at a JSON array / {"verifyKeys":[...]}
+sure-worm backup.restore --store ./worm-store --manifest-id <id> \
+  --secret-key backup-secret.json --verify-key new-key.json --verify-key old-key.json \
+  --replay --stream book-1 --out restored.bin --agent
 ```
 
 `--agent '<json>'`, `--agent -` and `--agent-stdin` return exactly one JSON

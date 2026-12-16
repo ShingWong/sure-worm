@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Invariants and evidence
 
-> Status: specified · Package 0.1.1 · License MIT
+> Status: specified · Package 0.1.2 · License MIT
 
 | ID | Statement | Type | Enforcement / evidence |
 |---|---|---|---|
@@ -14,9 +14,11 @@
 | `SURE-WORM-007` | S3 requests use SigV4 over fetch with path-style URLs; PUT sends `x-amz-checksum-sha256`, `If-None-Match: *` by default, `x-amz-object-lock-mode` and retain-until; HEAD/GET/GetObjectRetention/ListObjectsV2/Delete are supported. | transport | `src/s3.ts`, `test/s3.test.mjs` |
 | `SURE-WORM-008` | The mock S3 server verifies SigV4 signatures and payload hashes, rejects bad checksums and overwrites (412), and rejects deletes under active retention (403); the memory and filesystem simulators enforce the same immutability rules. | WORM | `src/simulator.ts`, `test/s3.test.mjs`, `test/s3-fs.test.mjs` |
 | `SURE-WORM-009` | `verifyChain` supports `s3-only` (hash chain, both signatures, optional retention and Last-Modified order) and `db-vs-s3` (DB chain verification plus missing/mismatch comparison). | auditability | `src/hash-chain.ts`, `test/chain.test.mjs` |
-| `SURE-WORM-010` | Epochs are UTC weekly/monthly windows; every chunk and manifest in an epoch uses one uniform `retainUntil = epochEnd + retentionDays`; identical chunks are deduplicated by plaintext SHA-256; manifests are signed and anchored to `wormAnchor`. | backup policy | `src/backup.ts`, `test/backup.test.mjs` |
-| `SURE-WORM-011` | `restoreBackup` requires signed-manifest verification, verifies encrypted and plaintext chunk hashes, and fails closed on tampering or wrong recipient key; restore succeeds in one step for every daily manifest. | recoverability | `src/backup.ts`, `test/backup.test.mjs` |
-| `SURE-WORM-012` | Post-snapshot events are verified from the manifest anchor (`afterSeqNo`/`afterHash`) before being applied in `seqNo` order; chain breaks or tampering apply zero events. | recoverability | `src/backup.ts`, `test/replay.test.mjs` |
+| `SURE-WORM-010` | Epochs are UTC weekly/monthly windows; every chunk and manifest in an epoch uses one uniform `retainUntil = epochEnd + retentionDays`; identical chunks for the same recipient public-key config are deduplicated by plaintext SHA-256 + recipient scope, while different recipients keep separate chunks; manifests are signed and anchored to `wormAnchor`. | backup policy | `src/backup.ts`, `test/backup.test.mjs`, `test/key-rotation.test.mjs` |
+| `SURE-WORM-011` | `restoreBackup` requires signed-manifest verification, verifies encrypted/plaintext chunk hashes plus chunk recipient key IDs and AAD, and fails closed on tampering or wrong recipient key; restore succeeds in one step for every daily manifest. | recoverability | `src/backup.ts`, `test/backup.test.mjs`, `test/key-rotation.test.mjs` |
+| `SURE-WORM-012` | Post-snapshot events are verified from the manifest anchor (`afterSeqNo`/`afterHash`) before being applied in `seqNo` order; chain breaks or tampering apply zero events. | recoverability | `src/backup.ts`, `test/replay.test.mjs`, `test/key-rotation.test.mjs` |
 | `SURE-WORM-013` | The CLI `--agent` modes emit exactly one JSON envelope and never prompt; secrets are read from files, not argv. | agent surface | `src/cli.ts`, `test/cli.test.mjs` |
 | `SURE-WORM-014` | `SKILL.md` examples are executable and drift-gated: the bundled example runs in CI, the root and `.opencode` copies match, and every documented error code exists in `docs/errors.md`. | docs | `test/skill.test.mjs`, `scripts/verify-docs.mjs` |
 | `SURE-WORM-015` | Live S3 tests are skipped unless env-gated, and no private IPs, local host paths, credentials, `.env*`, `*.db` or `.positronic/` are tracked. | hygiene | `test/live-s3.test.mjs`, `scripts/security-check.mjs`, `npm run verify:docs` |
+| `SURE-WORM-016` | Verification APIs accept a single hybrid public key or a rotated keyring array; both signatures on an entry/manifest must resolve to the same key bundle; missing/empty keyrings and mixed bundles fail closed. | key rotation | `src/crypto.ts`, `src/hash-chain.ts`, `src/backup.ts`, `test/key-rotation.test.mjs` |
+| `SURE-WORM-017` | Backup chunk keys are recipient-scoped by the canonical recipient public key; existing chunks are deduplicated only after re-verifying metadata, recipient key IDs and AAD. CLI restore/verify accepts repeated `--verify-key` flags or array/keyring JSON files. | backup integrity | `src/backup.ts`, `src/cli.ts`, `test/key-rotation.test.mjs`, `test/cli.test.mjs` |

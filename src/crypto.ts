@@ -40,6 +40,13 @@ export interface HybridSignatureSecretKey {
   mlDsa65: { keyId: string; secretKey: string };
 }
 
+/**
+ * Verification key input: either one hybrid public key (backwards compatible)
+ * or a keyring array containing current and rotated-out public keys. Both
+ * signatures on a message must resolve to the SAME key bundle in the keyring.
+ */
+export type HybridSignatureVerifyKeys = HybridSignaturePublicKey | readonly HybridSignaturePublicKey[];
+
 export interface SigningKeyPair {
   algorithm: 'sure-worm-hybrid-sig-v1';
   publicKey: HybridSignaturePublicKey;
@@ -343,12 +350,20 @@ export interface HybridVerifyResult {
 export async function verifyHybrid(
   message: Uint8Array,
   signatures: HybridSignature[] | undefined,
-  publicKey: HybridSignaturePublicKey,
+  publicKeyOrKeys: HybridSignatureVerifyKeys,
 ): Promise<HybridVerifyResult> {
   const errors: Array<{ code: string; message: string }> = [];
   if (!Array.isArray(signatures)) {
     return { ok: false, errors: [{ code: 'E_SIG_MISSING', message: 'signatures[] is missing' }] };
   }
+
+  const keys: HybridSignaturePublicKey[] = Array.isArray(publicKeyOrKeys)
+    ? [...(publicKeyOrKeys as readonly HybridSignaturePublicKey[])]
+    : (publicKeyOrKeys && typeof publicKeyOrKeys === 'object')
+      ? [publicKeyOrKeys as HybridSignaturePublicKey]
+      : [];
+  const keyIdOf = (key: HybridSignaturePublicKey | undefined, alg: 'ed25519' | 'ml-dsa-65'): string | undefined =>
+    alg === 'ed25519' ? key?.ed25519?.keyId : key?.mlDsa65?.keyId;
 
   const required = new Map<string, { keyId: string; verify: () => Promise<boolean> | boolean }>();
   const ed = signatures.find((s) => s.alg === 'ed25519');
@@ -360,49 +375,79 @@ export async function verifyHybrid(
   }
   if (!ed) errors.push({ code: 'E_SIG_MISSING', message: 'missing ed25519 signature' });
   if (!ml) errors.push({ code: 'E_SIG_MISSING', message: 'missing ml-dsa-65 signature' });
-  if (ed) {
-    if (ed.keyId !== publicKey.ed25519.keyId) {
-      errors.push({ code: 'E_KEY_MISMATCH', message: 'ed25519 keyId does not match the verification key' });
+
+  if (keys.length === 0 && (ed || ml)) {
+    errors.push({ code: 'E_KEY_MISMATCH', message: 'no verification keys were supplied' });
+  }
+
+  const bundleKey = ed && ml
+    ? keys.find((key) => keyIdOf(key, 'ed25519') === ed.keyId && keyIdOf(key, 'ml-dsa-65') === ml.keyId)
+    : undefined;
+  if (ed && ml && keys.length > 0 && !bundleKey) {
+    const edHasKey = keys.some((key) => keyIdOf(key, 'ed25519') === ed.keyId);
+    const mlHasKey = keys.some((key) => keyIdOf(key, 'ml-dsa-65') === ml.keyId);
+    if (!edHasKey) {
+      errors.push({ code: 'E_KEY_MISMATCH', message: 'ed25519 keyId does not match any verification key' });
     }
-    required.set('ed25519', {
-      keyId: ed.keyId,
-      verify: () => {
-        try {
-          return ed25519.verify(
-            base64UrlToBytes(ed.sig),
-            message,
-            base64UrlToBytes(publicKey.ed25519.publicKey),
-          );
-        } catch {
-          return false;
-        }
-      },
-    });
+    if (!mlHasKey) {
+      errors.push({ code: 'E_KEY_MISMATCH', message: 'ml-dsa-65 keyId does not match any verification key' });
+    }
+    if (edHasKey && mlHasKey) {
+      errors.push({ code: 'E_KEY_MISMATCH', message: 'ed25519 and ml-dsa-65 signatures do not share one verification key bundle' });
+    }
+  } else if (!ml && ed) {
+    if (!keys.some((key) => keyIdOf(key, 'ed25519') === ed.keyId)) {
+      errors.push({ code: 'E_KEY_MISMATCH', message: 'ed25519 keyId does not match any verification key' });
+    }
+  } else if (!ed && ml) {
+    if (!keys.some((key) => keyIdOf(key, 'ml-dsa-65') === ml.keyId)) {
+      errors.push({ code: 'E_KEY_MISMATCH', message: 'ml-dsa-65 keyId does not match any verification key' });
+    }
+  }
+
+  if (ed) {
+    const key = bundleKey ?? keys.find((candidate) => keyIdOf(candidate, 'ed25519') === ed.keyId);
+    if (key) {
+      required.set('ed25519', {
+        keyId: ed.keyId,
+        verify: () => {
+          try {
+            return ed25519.verify(
+              base64UrlToBytes(ed.sig),
+              message,
+              base64UrlToBytes(key.ed25519.publicKey),
+            );
+          } catch {
+            return false;
+          }
+        },
+      });
+    }
   }
   if (ml) {
-    if (ml.keyId !== publicKey.mlDsa65.keyId) {
-      errors.push({ code: 'E_KEY_MISMATCH', message: 'ml-dsa-65 keyId does not match the verification key' });
-    }
-    required.set('ml-dsa-65', {
-      keyId: ml.keyId,
-      verify: async () => {
-        try {
-          const sigBytes = base64UrlToBytes(ml.sig);
-          const pubBytes = base64UrlToBytes(publicKey.mlDsa65.publicKey);
-          const backend = await getPqcBackend();
-          if (backend === 'native') {
-            try {
-              return await nativeMlDsaVerify(sigBytes, message, pubBytes);
-            } catch {
-              // fall through to noble
+    const key = bundleKey ?? keys.find((candidate) => keyIdOf(candidate, 'ml-dsa-65') === ml.keyId);
+    if (key) {
+      required.set('ml-dsa-65', {
+        keyId: ml.keyId,
+        verify: async () => {
+          try {
+            const sigBytes = base64UrlToBytes(ml.sig);
+            const pubBytes = base64UrlToBytes(key.mlDsa65.publicKey);
+            const backend = await getPqcBackend();
+            if (backend === 'native') {
+              try {
+                return await nativeMlDsaVerify(sigBytes, message, pubBytes);
+              } catch {
+                // fall through to noble
+              }
             }
+            return ml_dsa65.verify(sigBytes, message, pubBytes);
+          } catch {
+            return false;
           }
-          return ml_dsa65.verify(sigBytes, message, pubBytes);
-        } catch {
-          return false;
-        }
-      },
-    });
+        },
+      });
+    }
   }
 
   for (const [alg, entry] of required) {

@@ -10,14 +10,14 @@ its `--agent` error envelope.
 | `E_INVALID_ARGUMENT` | multiple | A required argument is missing or malformed (wrong type, bad hex/base64url, bad date/length). Fix the call. |
 | `E_CANONICAL_VALUE` | `canon` | Canonical JSON refuses `bigint`, non-finite numbers, `undefined`, functions or symbols. Encode exact integers as strings. |
 | `E_UNEXPECTED` | `errors` | A non-`SureWormError` was caught and wrapped; inspect `details.cause`. |
-| `E_KEY_MISMATCH` | `crypto`, `backup` | Signature or encrypted-envelope key ID does not match the supplied key. Use the matching public/secret key. |
+| `E_KEY_MISMATCH` | `crypto`, `backup` | Signature or encrypted-envelope key ID does not match the supplied key (or no bundle in a verification keyring matches both hybrid key IDs). Use the matching public/secret key or include the rotated key in `verifyKeys`. |
 | `E_SIG_ALG_UNKNOWN` | `crypto` | `signatures[]` contains an algorithm outside `ed25519` / `ml-dsa-65`. Fail closed; upgrade verifier support deliberately. |
 | `E_SIG_MISSING` | `crypto` | One required hybrid signature is absent. Both signatures are mandatory. |
 | `E_SIG_INVALID` | `crypto` | A signature failed verification over the domain-separated digest. Treat data as tampered. |
-| `E_SIG_KEYS_MISSING` | `backup` | `restoreBackup` was called without `verifyKeys`. Signed manifests must be verified. |
+| `E_SIG_KEYS_MISSING` | `backup` | `restoreBackup` or `replayEvents` was called without `verifyKeys` (or with an empty keyring). Signed manifests and replayed entries must be verified. |
 | `E_WRAP_FAILED` | `crypto` | DEK unwrap failed (X25519 agreement, ML-KEM decapsulation, HKDF or AES-GCM). Check key match and integrity. |
 | `E_DECRYPT_FAILED` | `crypto` | AES-256-GCM authentication failed or envelope version/suite unsupported. |
-| `E_CHUNK_HASH_MISMATCH` | `backup` | Encrypted chunk checksum, chunk metadata, or decrypted plaintext hash/length disagrees with the manifest. Do not restore tampered data. |
+| `E_CHUNK_HASH_MISMATCH` | `backup` | Encrypted chunk checksum, chunk metadata, recipient key IDs/AAD, or decrypted plaintext hash/length disagrees with the manifest or requested recipient. Do not restore or reuse tampered data. |
 | `E_CHAIN_SEQ` | `hash-chain` | Entry `seqNo` is not contiguous from the expected start. |
 | `E_CHAIN_PREV_HASH` | `hash-chain` | `prevEntryHash` is malformed or does not link to the previous `entryHash`. |
 | `E_CHAIN_PAYLOAD_HASH` | `hash-chain` | `payloadSha256` does not match canonical payload bytes. |

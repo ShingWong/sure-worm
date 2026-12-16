@@ -253,6 +253,49 @@ delete-under-retention (403/`E_WORM_RETENTION`), read retention via
 `GetObjectRetention`, and restore from a live bucket. Skips are reported as
 skipped, never as passes. No endpoint, credential, or `.env*` is committed.
 
+## ADR-012 — 0.1.2 multi-key verification and recipient-aware chunk dedup
+
+Dated 2026-12-15. Supersedes the single-key-only restrictions in ADR-002,
+ADR-007, ADR-008, ADR-009 and ADR-010; all previous single-key callers remain
+source-compatible.
+
+- **Multi-key verification.** `HybridSignatureVerifyKeys` is
+  `HybridSignaturePublicKey | readonly HybridSignaturePublicKey[]`.
+  `verifyHybrid`, `verifyEntries`, `verifyChain`, `verifyManifestSignature`,
+  `restoreBackup`, `replayEvents` and `restoreBackupAndReplay` accept either a
+  single key or a keyring array. The verifier selects the bundle whose
+  `ed25519.keyId` and `mlDsa65.keyId` both match the signatures on that
+  entry/manifest; both signatures must resolve to the **same** bundle. Unknown
+  algorithms, missing hybrid signatures, key-id mismatches, mixed-bundle
+  signatures, and empty/missing keyrings fail closed (`restoreBackup` /
+  `replayEvents` raise `E_SIG_KEYS_MISSING` for absent or empty keyrings).
+  Retired keys can stay in the keyring for old entries while new entries are
+  signed with the rotated key.
+- **Recipient-aware chunks.** Chunk object keys are
+  `backups/<epochKey>/chunks/<recipientScope>/<chunkId>.enc` where
+  `recipientScope = "recipient-" + SHA-256(utf8(canonicalJson(
+  recipientPublicKey))).slice(0, 24)`. Manifests store explicit chunk keys, so
+  pre-0.1.2 manifests continue to restore. Before counting an existing chunk
+  as `dedupedChunks`, `createBackup` re-parses it and requires matching
+  `chunkVersion`/`chunkId`/`plaintextSha256`/`plaintextSize`, matching
+  `encrypted.recipient` x25519/ML-KEM key IDs, matching AAD
+  `<epochKey>|<chunkId>`, and matching envelope suite/version; otherwise it
+  fails `E_CHUNK_HASH_MISMATCH`. The same plaintext for a different recipient
+  therefore uploads its own scoped chunk object instead of reusing the old
+  ciphertext.
+- **Restore integrity.** `restoreBackup` additionally checks each chunk's
+  encrypted recipient key IDs against `manifest.encryption.recipient` and its
+  AAD against `<epochKey>|<chunkId>` before decrypting, in addition to the
+  existing manifest signature/hash, encrypted-body checksum, metadata,
+  plaintext hash and total size/count checks.
+- **CLI keyrings.** `verify` and `backup.restore` accept repeated
+  `--verify-key` flags; each path may contain a single key object, a JSON array
+  of keys, or `{ "verifyKeys": [...] }`. `--agent` also accepts an array value
+  for `verifyKey`.
+- **Compatibility.** `chunkObjectKey(epochKey, chunkId)` still returns the
+  legacy unscoped path when called without a recipient; `createBackup` always
+  passes the recipient and writes scoped paths. Zero new runtime dependencies.
+
 ## Honest limits / deferred
 
 - Chunking is fixed-size, not content-defined; shifting inserts can change later
@@ -260,8 +303,9 @@ skipped, never as passes. No endpoint, credential, or `.env*` is committed.
 - `listObjectsV2` pagination is supported, but `deleteObject` has no
   multi-version/version-id handling; Object Lock buckets with versioning should
   address version IDs in a future revision.
-- Key rotation is represented by `keyId`/`alg` in `signatures[]` and manifests;
-  a multi-key keyring resolver is left to consumers (or a future additive
-  helper).
+- Multi-key keyring support covers hybrid signing keys (ADR-012). Offline
+  backup decryption still uses the single `BackupSecretKey` matching the
+  manifest's recipient key IDs; rotating the backup recipient mid-epoch stores
+  separately scoped chunks per recipient.
 - No live-LAN test run was performed by this scaffold; only the env-gated suite
   and offline mock/FS suites are shipped.

@@ -1,6 +1,29 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## [0.1.2] - 2026-12-15
+
+### Key rotation and backup integrity (REV-ACC-5-011)
+
+- Add additive multi-key verification (`HybridSignatureVerifyKeys`): single
+  `HybridSignaturePublicKey` callers remain backwards compatible, while a
+  keyring array `HybridSignaturePublicKey[]` is accepted by `verifyHybrid`,
+  `verifyEntries`, `verifyChain`, `verifyManifestSignature`, `restoreBackup`,
+  `replayEvents` and `restoreBackupAndReplay`. Both hybrid signatures on an
+  entry/manifest must resolve to the same key bundle; missing or empty
+  keyrings fail closed.
+- CLI `verify` and `backup.restore` accept repeated `--verify-key` flags and
+  keyring JSON files containing a single key, an array of keys, or
+  `{ "verifyKeys": [...] }`.
+- Scope backup chunk objects by the full recipient public-key configuration
+  (`backups/<epoch>/chunks/<recipientScope>/<chunkId>.enc`) and verify chunk
+  metadata, recipient key IDs and AAD before deduplicating. The same plaintext
+  chunk encrypted for different recipients is stored separately; identical
+  chunks for the same recipient still deduplicate.
+- Restore verifies each chunk envelope's recipient IDs and AAD against the
+  signed manifest and decrypts with the matching offline `BackupSecretKey`.
+- Zero new runtime dependencies; SPDX MIT headers on all new/changed files.
+
 ## [0.1.1] - 2026-12-15
 
 ### Release plumbing

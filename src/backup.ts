@@ -26,6 +26,7 @@ import {
   type HybridSignature,
   type HybridSignaturePublicKey,
   type HybridSignatureSecretKey,
+  type HybridSignatureVerifyKeys,
   type SigningKeyPair,
 } from './crypto.js';
 import { fail } from './errors.js';
@@ -192,8 +193,19 @@ export function manifestObjectKey(epochKey: string, backupId: string): string {
   return `backups/${epochKey}/manifests/${backupId}.json`;
 }
 
-export function chunkObjectKey(epochKey: string, chunkId: string): string {
-  return `backups/${epochKey}/chunks/${chunkId}.enc`;
+/**
+ * Deterministic scope for the full recipient public-key configuration (both
+ * key IDs and public-key bytes). Chunks encrypted for different recipient keys
+ * never share an object key or dedupe against each other.
+ */
+export function recipientChunkScope(recipient: BackupPublicKey): string {
+  const fingerprint = sha256Hex(utf8(canonicalJson(recipient))).slice(0, 24);
+  return `recipient-${fingerprint}`;
+}
+
+export function chunkObjectKey(epochKey: string, chunkId: string, recipient?: BackupPublicKey): string {
+  if (!recipient) return `backups/${epochKey}/chunks/${chunkId}.enc`;
+  return `backups/${epochKey}/chunks/${recipientChunkScope(recipient)}/${chunkId}.enc`;
 }
 
 function manifestBodyWithoutHash(manifest: Partial<BackupManifestBody>): Record<string, unknown> {
@@ -216,7 +228,7 @@ export interface VerifyManifestResult {
 
 export async function verifyManifestSignature(
   manifest: BackupManifest,
-  verifyKeys: HybridSignaturePublicKey,
+  verifyKeys: HybridSignatureVerifyKeys,
 ): Promise<VerifyManifestResult> {
   const errors: Array<{ code: string; message: string }> = [];
   if (!manifest || typeof manifest !== 'object') {
@@ -241,6 +253,58 @@ export async function verifyManifestSignature(
 function randomBackupId(epochKey: string, date: Date): string {
   const stamp = date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   return `${epochKey}-${stamp}-${toHex(randomBytes(4))}`;
+}
+
+function parseExistingChunk(body: Uint8Array, key: string): EncryptedChunkFile {
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as EncryptedChunkFile;
+    if (!parsed || typeof parsed !== 'object') {
+      fail('E_CHUNK_HASH_MISMATCH', `existing chunk ${key} is not a chunk object`);
+    }
+    return parsed;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'E_CHUNK_HASH_MISMATCH') throw error;
+    fail('E_CHUNK_HASH_MISMATCH', `existing chunk ${key} is not valid JSON`);
+  }
+}
+
+function verifyExistingChunk(
+  file: EncryptedChunkFile,
+  key: string,
+  chunk: PlainChunk,
+  recipient: BackupPublicKey,
+  aad: string,
+): void {
+  if (
+    file.chunkVersion !== 1
+    || file.chunkId !== chunk.chunkId
+    || file.plaintextSha256 !== chunk.sha256
+    || file.plaintextSize !== chunk.size
+  ) {
+    fail('E_CHUNK_HASH_MISMATCH', `existing chunk ${chunk.chunkId} does not match its manifest metadata`, {
+      details: { key, expected: chunk.sha256 },
+    });
+  }
+  const envelope = file.encrypted;
+  if (
+    !envelope
+    || envelope.envelopeVersion !== 1
+    || envelope.suite !== 'aes-256-gcm+x25519+ml-kem-768'
+    || envelope.recipient?.x25519KeyId !== recipient.x25519.keyId
+    || envelope.recipient?.mlKem768KeyId !== recipient.mlKem768.keyId
+    || envelope.aad !== aad
+  ) {
+    fail('E_CHUNK_HASH_MISMATCH', `existing chunk ${key} was encrypted for a different recipient key or AAD`, {
+      details: {
+        key,
+        expectedRecipient: {
+          x25519KeyId: recipient.x25519.keyId,
+          mlKem768KeyId: recipient.mlKem768.keyId,
+        },
+        actualRecipient: envelope?.recipient ?? null,
+      },
+    });
+  }
 }
 
 export interface CreateBackupOptions {
@@ -299,17 +363,13 @@ export async function createBackup(options: CreateBackupOptions): Promise<Create
   let dedupedChunks = 0;
 
   for (const chunk of chunks) {
-    const key = chunkObjectKey(epoch.epochKey, chunk.chunkId);
+    const key = chunkObjectKey(epoch.epochKey, chunk.chunkId, options.recipientPublicKey);
     const aad = `${epoch.epochKey}|${chunk.chunkId}`;
     const existingHead = await options.store.headObject(key);
     if (existingHead.exists) {
       const existing = await options.store.getObject(key);
-      const parsed = JSON.parse(new TextDecoder().decode(existing.body)) as EncryptedChunkFile;
-      if (parsed.chunkId !== chunk.chunkId || parsed.plaintextSha256 !== chunk.sha256) {
-        fail('E_CHUNK_HASH_MISMATCH', `existing chunk ${chunk.chunkId} does not match its manifest metadata`, {
-          details: { key, expected: chunk.sha256 },
-        });
-      }
+      const parsed = parseExistingChunk(existing.body, key);
+      verifyExistingChunk(parsed, key, chunk, options.recipientPublicKey, aad);
       refs.push({
         index: chunk.index,
         chunkId: chunk.chunkId,
@@ -331,7 +391,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Create
       encrypted,
     };
     const uploadBody = utf8(canonicalJson(file));
-    const encryptedSha256 = sha256Hex(uploadBody);
+    let encryptedSha256 = sha256Hex(uploadBody);
     try {
       await options.store.putObject({
         key,
@@ -347,10 +407,9 @@ export async function createBackup(options: CreateBackupOptions): Promise<Create
       const code = (error as { code?: string }).code;
       if (code !== 'E_WORM_IMMUTABLE' && code !== 'E_S3_PRECONDITION') throw error;
       const existing = await options.store.getObject(key);
-      const parsed = JSON.parse(new TextDecoder().decode(existing.body)) as EncryptedChunkFile;
-      if (parsed.chunkId !== chunk.chunkId || parsed.plaintextSha256 !== chunk.sha256) {
-        throw error;
-      }
+      const parsed = parseExistingChunk(existing.body, key);
+      verifyExistingChunk(parsed, key, chunk, options.recipientPublicKey, aad);
+      encryptedSha256 = sha256Hex(existing.body);
       dedupedChunks += 1;
     }
     refs.push({
@@ -443,7 +502,8 @@ export interface RestoreBackupOptions {
   store: WormObjectStore;
   manifestId: string;
   secretKey: BackupSecretKey;
-  verifyKeys: HybridSignaturePublicKey;
+  /** Single verification public key (0.1.x callers) or a rotated keyring array. */
+  verifyKeys: HybridSignatureVerifyKeys;
   manifestKey?: string;
   epochKey?: string;
 }
@@ -456,7 +516,10 @@ export interface RestoreBackupResult {
 }
 
 export async function restoreBackup(options: RestoreBackupOptions): Promise<RestoreBackupResult> {
-  if (!options.verifyKeys) {
+  if (
+    !options.verifyKeys
+    || (Array.isArray(options.verifyKeys) && options.verifyKeys.length === 0)
+  ) {
     fail('E_SIG_KEYS_MISSING', 'restore requires verifyKeys to authenticate the signed manifest');
   }
   const manifestKey = await findManifestKey(
@@ -514,6 +577,13 @@ export async function restoreBackup(options: RestoreBackupOptions): Promise<Rest
     ) {
       fail('E_CHUNK_HASH_MISMATCH', `chunk metadata mismatch for ${chunk.key}`);
     }
+    if (
+      file.encrypted.recipient.x25519KeyId !== manifest.encryption.recipient.x25519.keyId
+      || file.encrypted.recipient.mlKem768KeyId !== manifest.encryption.recipient.mlKem768.keyId
+      || file.encrypted.aad !== `${manifest.epochKey}|${chunk.chunkId}`
+    ) {
+      fail('E_CHUNK_HASH_MISMATCH', `chunk recipient or AAD mismatch for ${chunk.key}`);
+    }
     const plaintext = await decryptHybrid(file.encrypted, options.secretKey);
     const plaintextSha = sha256Hex(plaintext);
     if (plaintext.length !== chunk.size || plaintextSha !== chunk.sha256 || plaintextSha !== chunk.chunkId) {
@@ -541,7 +611,8 @@ export interface ReplayEventsOptions {
   entries: WormEntry[];
   afterSeqNo: number;
   afterHash: string;
-  verifyKeys: HybridSignaturePublicKey;
+  /** Single verification public key (0.1.x callers) or a rotated keyring array. */
+  verifyKeys: HybridSignatureVerifyKeys;
   streamId?: string;
   apply: (entry: WormEntry) => void | Promise<void>;
 }
@@ -556,6 +627,12 @@ export interface ReplayResult {
 }
 
 export async function replayEvents(options: ReplayEventsOptions): Promise<ReplayResult> {
+  if (
+    !options.verifyKeys
+    || (Array.isArray(options.verifyKeys) && options.verifyKeys.length === 0)
+  ) {
+    fail('E_SIG_KEYS_MISSING', 'replay requires verifyKeys to authenticate post-snapshot entries');
+  }
   if (!Number.isInteger(options.afterSeqNo) || options.afterSeqNo < 0) {
     fail('E_INVALID_ARGUMENT', 'afterSeqNo must be a non-negative integer');
   }

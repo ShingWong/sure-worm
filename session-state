@@ -2,13 +2,32 @@
 # sure-worm session state
 
 - Date: 2026-12-15
-- Milestone: WO-2.8 scaffold complete (0.1.0)
+- Milestone: 0.1.2 key rotation + recipient-aware backup dedup (REV-ACC-5-011)
 - Repo: https://github.com/ShingWong/sure-worm (public, MIT)
 - Brain: sure-worm (uuid: 84fce58f-73b4-4cbd-9981-fc9f01bd820e, long_term/local)
-- Verification: npm run ci + npm run verify:docs + pinned sure-ci-gate (history: true)
-- Offline coverage: hybrid signatures, key wrapping, canonical hash chain,
-  SigV4 S3 headers/HTTP mock, WORM immutability/retention, chunk dedup/encryption,
-  signed manifest restore + replay, CLI --agent, executable SKILL example.
+- Decisions:
+  - `HybridSignatureVerifyKeys = HybridSignaturePublicKey | readonly
+    HybridSignaturePublicKey[]` accepted by `verifyHybrid`, `verifyEntries`,
+    `verifyChain`, `verifyManifestSignature`, `restoreBackup`, `replayEvents`,
+    `restoreBackupAndReplay`; both signatures must resolve to one key bundle.
+  - `restoreBackup`/`replayEvents` fail `E_SIG_KEYS_MISSING` on absent/empty
+    keyrings; single-key callers remain backwards compatible.
+  - Chunk keys are recipient-scoped:
+    `backups/<epoch>/chunks/<recipientScope>/<chunkId>.enc` where scope is
+    fingerprint of canonical recipient public key. Dedup re-verifies chunk
+    metadata, encrypted recipient key IDs, suite/version and AAD. Restore also
+    checks chunk recipient IDs/AAD against the signed manifest.
+  - CLI `verify`/`backup.restore` accept repeated `--verify-key` flags and JSON
+    array / `{verifyKeys:[...]}` keyring files; `--agent` accepts array
+    `verifyKey`. `CLI_VERSION` bumped to 0.1.2.
+- Verification: `npm run ci` (incl. lint, build, tests, exports, verify:docs,
+  security:check); new `test/key-rotation.test.mjs` covers keyrings, rotated
+  replay, single-key compatibility, recipient-scoped dedup, fail-closed
+  tampering and CLI multi-key restore.
 - Live S3: env-gated skip in CI (SURE_WORM_LIVE=1 + endpoint/bucket/credentials).
-- Open risks: live LAN S3 verification delegated to Phase 5 product run; fixed-size
-  chunking (content-defined chunking deferred); no version-id handling in delete.
+- Open risks: live LAN S3 verification delegated to Phase 5 product run;
+  fixed-size chunking (content-defined chunking deferred); no version-id handling
+  in delete; offline backup decryption still single BackupSecretKey matching
+  manifest recipient key IDs.
+- Release: 0.1.2 staged via GitHub OIDC trusted publishing workflow; maintainer
+  approval with 2FA pending (see session report for commit/stage IDs).

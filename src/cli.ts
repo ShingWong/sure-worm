@@ -31,7 +31,7 @@ import type {
 } from './crypto.js';
 import type { ObjectLockMode } from './objects.js';
 
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = '0.1.2';
 
 export const COMMAND_SCHEMA = {
   schema: {
@@ -89,7 +89,7 @@ export const COMMAND_SCHEMA = {
 
 interface ParsedArgs {
   command: string;
-  values: Record<string, string | boolean>;
+  values: Record<string, string | boolean | string[]>;
   positionals: string[];
   agent: boolean;
 }
@@ -143,19 +143,23 @@ function parseArgv(argv: string[]): ParsedArgs {
     if (typeof command !== 'string' || command.length === 0) {
       fail('E_CLI_AGENT', '--agent needs a string "command"', { exitCode: 2 });
     }
-    const values: Record<string, string | boolean> = {};
+    const values: Record<string, string | boolean | string[]> = {};
     for (const [key, value] of Object.entries(record)) {
       if (key === 'command') continue;
       const flag = key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
       if (typeof value === 'boolean') values[flag] = value;
       else if (value === null || value === undefined) continue;
       else if (typeof value === 'string' || typeof value === 'number') values[flag] = String(value);
-      else fail('E_CLI_AGENT', `--agent field "${key}" must be a string, number or boolean`, { exitCode: 2 });
+      else if (Array.isArray(value) && flag === 'verify-key' && value.every((item) => typeof item === 'string' || typeof item === 'number')) {
+        values[flag] = value.map((item) => String(item));
+      } else {
+        fail('E_CLI_AGENT', `--agent field "${key}" must be a string, number or boolean`, { exitCode: 2 });
+      }
     }
     return { command, values, positionals: [], agent: true };
   }
 
-  const values: Record<string, string | boolean> = {};
+  const values: Record<string, string | boolean | string[]> = {};
   const positionals: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i] as string;
@@ -168,7 +172,14 @@ function parseArgv(argv: string[]): ParsedArgs {
         if (value === undefined || value.startsWith('--')) {
           fail('E_CLI_ARGS', `flag --${name} needs a value`, { exitCode: 2 });
         }
-        values[name] = value;
+        if (name === 'verify-key' && values[name] !== undefined) {
+          const existing = values[name];
+          values[name] = Array.isArray(existing)
+            ? [...existing, value]
+            : [String(existing), value];
+        } else {
+          values[name] = value;
+        }
         i += 1;
       }
     } else {
@@ -197,8 +208,20 @@ function stringFlag(parsed: ParsedArgs, name: string, required = true): string |
   return value;
 }
 
+function stringFlags(parsed: ParsedArgs, name: string, required = true): string[] {
+  const value = parsed.values[name];
+  if (value === undefined) {
+    if (required) fail('E_CLI_ARGS', `missing required flag --${name}`, { exitCode: 2 });
+    return [];
+  }
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value;
+  fail('E_CLI_ARGS', `flag --${name} needs a string value`, { exitCode: 2 });
+}
+
 function boolFlag(parsed: ParsedArgs, name: string): boolean {
-  return parsed.values[name] === true || parsed.values[name] === 'true';
+  const value = parsed.values[name];
+  return value === true || value === 'true';
 }
 
 async function readJsonFile<T>(path: string, label: string): Promise<T> {
@@ -209,6 +232,44 @@ async function readJsonFile<T>(path: string, label: string): Promise<T> {
       exitCode: 1,
     });
   }
+}
+
+async function readVerifyKeys(paths: string[]): Promise<HybridSignaturePublicKey | HybridSignaturePublicKey[]> {
+  const keys: HybridSignaturePublicKey[] = [];
+  for (const path of paths) {
+    const parsed = await readJsonFile<unknown>(path, 'verify key');
+    let entries: unknown[];
+    if (Array.isArray(parsed)) {
+      entries = parsed;
+    } else if (
+      parsed
+      && typeof parsed === 'object'
+      && Array.isArray((parsed as { verifyKeys?: unknown }).verifyKeys)
+    ) {
+      entries = (parsed as { verifyKeys: unknown[] }).verifyKeys;
+    } else {
+      entries = [parsed];
+    }
+    for (const entry of entries) {
+      if (
+        !entry
+        || typeof entry !== 'object'
+        || typeof (entry as HybridSignaturePublicKey).ed25519?.keyId !== 'string'
+        || typeof (entry as HybridSignaturePublicKey).ed25519?.publicKey !== 'string'
+        || typeof (entry as HybridSignaturePublicKey).mlDsa65?.keyId !== 'string'
+        || typeof (entry as HybridSignaturePublicKey).mlDsa65?.publicKey !== 'string'
+      ) {
+        fail('E_CLI_IO', `verify key file ${path} does not contain a valid hybrid public key or keyring`, {
+          exitCode: 1,
+        });
+      }
+      keys.push(entry as HybridSignaturePublicKey);
+    }
+  }
+  if (keys.length === 0) {
+    fail('E_CLI_IO', 'no verification keys were supplied', { exitCode: 1 });
+  }
+  return keys.length === 1 ? (keys[0] as HybridSignaturePublicKey) : keys;
 }
 
 async function readBytes(path: string): Promise<Uint8Array> {
@@ -233,10 +294,10 @@ async function dispatch(parsed: ParsedArgs): Promise<Record<string, unknown>> {
     case 'verify': {
       const storeDir = stringFlag(parsed, 'store') as string;
       const stream = stringFlag(parsed, 'stream') as string;
-      const verifyKeyPath = stringFlag(parsed, 'verify-key') as string;
+      const verifyKeyPaths = stringFlags(parsed, 'verify-key');
       const mode = (stringFlag(parsed, 'mode', false) ?? 's3-only') as 's3-only' | 'db-vs-s3';
       const prefix = stringFlag(parsed, 'prefix', false) ?? 'worm';
-      const verifyKeys = await readJsonFile<HybridSignaturePublicKey>(verifyKeyPath, 'verify key');
+      const verifyKeys = await readVerifyKeys(verifyKeyPaths);
       const store = createFsWormStore({ rootDir: resolve(storeDir) });
       const archive = createObjectChainArchive(store, {
         prefix,
@@ -302,11 +363,11 @@ async function dispatch(parsed: ParsedArgs): Promise<Record<string, unknown>> {
       const storeDir = stringFlag(parsed, 'store') as string;
       const manifestId = stringFlag(parsed, 'manifest-id') as string;
       const secretKeyPath = stringFlag(parsed, 'secret-key') as string;
-      const verifyKeyPath = stringFlag(parsed, 'verify-key') as string;
+      const verifyKeyPaths = stringFlags(parsed, 'verify-key');
       const outPath = stringFlag(parsed, 'out') as string;
       const prefix = stringFlag(parsed, 'prefix', false) ?? 'worm';
       const secretKey = await readJsonFile<BackupSecretKey>(secretKeyPath, 'backup secret key');
-      const verifyKeys = await readJsonFile<HybridSignaturePublicKey>(verifyKeyPath, 'verify key');
+      const verifyKeys = await readVerifyKeys(verifyKeyPaths);
       const store = createFsWormStore({ rootDir: resolve(storeDir) });
       const restored = await restoreBackup({
         store,
